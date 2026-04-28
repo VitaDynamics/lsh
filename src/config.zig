@@ -72,6 +72,53 @@ pub fn loadConfig(
     return .{ .parsed = parsed };
 }
 
+/// Atomically write `cfg` to the resolved config path.
+///
+/// Strategy: write to `config.json.tmp` with 0o600, then rename onto the final
+/// path so a crash cannot leave a half-written config.
+pub fn saveConfig(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    env_map: *const std.process.Environ.Map,
+    cfg: models.ConfigFile,
+) !void {
+    try cfg.validate();
+
+    const config_path = try resolveConfigPath(allocator, env_map);
+    defer allocator.free(config_path);
+
+    const config_dir = std.fs.path.dirname(config_path) orelse return error.InvalidConfigPath;
+    _ = try std.Io.Dir.cwd().createDirPathStatus(io, config_dir, @enumFromInt(0o700));
+
+    const tmp_path = try std.fmt.allocPrint(allocator, "{s}.tmp", .{config_path});
+    defer allocator.free(tmp_path);
+
+    const json_bytes = try std.json.Stringify.valueAlloc(allocator, cfg, .{
+        .whitespace = .indent_2,
+        .emit_null_optional_fields = false,
+    });
+    defer allocator.free(json_bytes);
+
+    {
+        var file = std.Io.Dir.cwd().createFile(io, tmp_path, .{
+            .read = false,
+            .truncate = true,
+            .exclusive = false,
+            .permissions = @enumFromInt(0o600),
+        }) catch |err| return err;
+        errdefer std.Io.Dir.cwd().deleteFile(io, tmp_path) catch {};
+
+        try file.writeStreamingAll(io, json_bytes);
+        try file.setPermissions(io, @enumFromInt(0o600));
+        file.close(io);
+    }
+
+    std.Io.Dir.cwd().rename(tmp_path, std.Io.Dir.cwd(), config_path, io) catch |err| {
+        std.Io.Dir.cwd().deleteFile(io, tmp_path) catch {};
+        return err;
+    };
+}
+
 fn resolveConfigDir(
     allocator: std.mem.Allocator,
     env_map: *const std.process.Environ.Map,

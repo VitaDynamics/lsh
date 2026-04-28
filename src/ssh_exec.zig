@@ -7,7 +7,11 @@ pub fn connect(
     env_map: *const std.process.Environ.Map,
     entry: models.Entry,
 ) !void {
-    try ensureCommandAvailable(allocator, io, env_map, "sshpass");
+    const has_password = if (entry.password) |pw| pw.len != 0 else false;
+
+    if (has_password) {
+        try ensureCommandAvailable(allocator, io, env_map, "sshpass");
+    }
     try ensureCommandAvailable(allocator, io, env_map, "ssh");
 
     const target = try std.fmt.allocPrint(allocator, "{s}@{s}", .{ entry.user, entry.host });
@@ -19,9 +23,11 @@ pub fn connect(
     var argv: std.ArrayList([]const u8) = .empty;
     defer argv.deinit(allocator);
 
-    try argv.append(allocator, "sshpass");
-    try argv.append(allocator, "-p");
-    try argv.append(allocator, entry.password);
+    if (has_password) {
+        try argv.append(allocator, "sshpass");
+        try argv.append(allocator, "-p");
+        try argv.append(allocator, entry.password.?);
+    }
     try argv.append(allocator, "ssh");
     try argv.append(allocator, "-p");
     try argv.append(allocator, port_text);
@@ -38,7 +44,7 @@ pub fn connect(
         .stdout = .inherit,
         .stderr = .inherit,
     }) catch |err| switch (err) {
-        error.FileNotFound => return error.SshpassNotFound,
+        error.FileNotFound => return if (has_password) error.SshpassNotFound else error.SshNotFound,
         else => return err,
     };
 
